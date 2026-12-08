@@ -179,7 +179,7 @@ const okISO=s=>/^\d{4}-\d{2}-\d{2}$/.test(s)&&!isNaN(Date.parse(s));
 const fd=iso=>iso.slice(8,10)+'/'+iso.slice(5,7);
 const rel=n=>n===0?'hoy':n===1?'mañana':n===-1?'ayer':n>1?'en '+n+' días':'hace '+(-n)+' días';
 const num=s=>{s=String(s).trim();if(s.indexOf(',')>-1)s=s.replace(/\./g,'').replace(',','.');else if(!/^\d+\.\d{1,2}$/.test(s))s=s.replace(/\./g,'');return Number(s)};
-const sumM=a=>a.reduce((t,m)=>t+m.monto,0);
+const sumM=a=>a.reduce((t,m)=>t+m.monto,0);const esARS=m=>(m.moneda||'ARS')==='ARS';const sumA=a=>sumM(a.filter(esARS));const otrasMon=a=>{const o={};a.filter(m=>!esARS(m)).forEach(m=>{o[m.moneda]=(o[m.moneda]||0)+m.monto});const k=Object.keys(o);return k.length?`<p class="mut">Además: ${k.map(c=>'<span class="num">'+fmt(o[c],c)+'</span>').join(' · ')} (se pagan aparte, no suman al total en pesos)</p>`:''};
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 
 const K='finanzas_v1';
@@ -195,7 +195,7 @@ const tomb=ids=>{S.bor=(S.bor||[]).concat(ids)};
 
 const pagoNombre=p=>p.indexOf('tarjeta:')===0?((S.tarjetas.find(t=>'tarjeta:'+t.id===p)||{}).nombre||'(tarjeta eliminada)'):p.slice(6);
 const pagoOpciones=tipo=>(tipo==='Gasto'?S.tarjetas.map(t=>['tarjeta:'+t.id,t.nombre]):[]).concat(S.medios.map(m=>['medio:'+m,m]));
-const nuevoForm=()=>({tipo:'Gasto',monto:'',desc:'',cat:S.categorias[0]||'',pago:'',fecha:hoy(),cuotas:'1',moneda:V.monedaVista||'ARS'});
+const nuevoForm=()=>({tipo:'Gasto',monto:'',desc:'',cat:S.categorias[0]||'',pago:'',fecha:hoy(),cuotas:'1',moneda:V.monedaVista||'ARS',convA:'',tasa:''});
 
 function guardarMov(){
   const f=V.f,monto=num(f.monto),n=Math.floor(Number(f.cuotas)||1);
@@ -209,19 +209,19 @@ function guardarMov(){
   if(monto<0&&!esAjusteTarjeta){V.err='Los importes negativos solo se permiten para reintegros o ajustes de gastos en tarjetas.';return}
   const cuotas=esAjusteTarjeta?1:((f.tipo==='Gasto'&&pago.indexOf('tarjeta:')===0)?n:1);
   if(cuotas<1||cuotas>48){V.err='Las cuotas van de 1 a 48.';return}
-  const moneda=(f.moneda||'ARS').toUpperCase();if(!/^[A-Z]{3}$/.test(moneda)){V.err='La moneda debe ser un código de 3 letras, por ejemplo ARS, USD o EUR.';return}if(pago.indexOf('tarjeta:')===0&&moneda!=='ARS'){V.err='Por ahora los consumos de tarjetas se registran en ARS. Para otra moneda usá otro medio de pago y registrá la conversión en la cuenta.';return}const base={tipo:f.tipo,pago:pago,cat:f.cat,moneda:moneda};
+  const moneda=(f.moneda||'ARS').toUpperCase();if(!/^[A-Z]{3}$/.test(moneda)){V.err='La moneda debe ser un código de 3 letras, por ejemplo ARS, USD o EUR.';return}const convA=(f.convA||'').toUpperCase(),conv=convA&&convA!==moneda,tasa=conv?num(f.tasa):1;if(conv&&!(tasa>0)){V.err='Ingresá el tipo de cambio (mayor a cero).';return}const mF=conv?convA:moneda;const base={tipo:f.tipo,pago:pago,cat:f.cat,moneda:mF};const ofc=(mo)=>conv?{moneda:moneda,tasa:tasa,monto:Math.round(mo*100)/100}:null;const cv=x=>conv?Math.round(x*tasa*100)/100:Math.round(x*100)/100;
   const d=f.desc.trim();
   if(f.editId){
     const m=S.movs.find(x=>x.id===f.editId);
     if(!m){V.err='No encontré el movimiento que querés editar.';return}
-    Object.assign(m,{tipo:f.tipo,pago:pago,cat:f.cat,desc:d,fecha:f.fecha,monto:Math.round(monto*100)/100,moneda:moneda});
-  }else if(cuotas===1){S.movs.push(Object.assign({id:uid(),fecha:f.fecha,desc:d,monto:Math.round(monto*100)/100,moneda:moneda},base))}
+    Object.assign(m,{tipo:f.tipo,pago:pago,cat:f.cat,desc:d,fecha:f.fecha,monto:cv(monto),moneda:mF});if(conv)m.orig=ofc(monto);else delete m.orig;
+  }else if(cuotas===1){const nm=Object.assign({id:uid(),fecha:f.fecha,desc:d,monto:cv(monto),moneda:mF},base);if(conv)nm.orig=ofc(monto);S.movs.push(nm)}
   else{
-    const g=uid(),tot=Math.round(monto*100),b=Math.floor(tot/cuotas);let ac=0;
+    const g=uid(),tot=Math.round(cv(monto)*100),b=Math.floor(tot/cuotas);let ac=0;
     for(let i=0;i<cuotas;i++){const c=i===cuotas-1?tot-ac:b;ac+=c;
-      S.movs.push(Object.assign({id:uid(),grupo:g,fecha:addMonths(f.fecha,i),desc:d+' C '+pad(i+1)+'/'+pad(cuotas),monto:c/100,moneda:moneda},base));}
+      S.movs.push(Object.assign({id:uid(),grupo:g,fecha:addMonths(f.fecha,i),desc:d+' C '+pad(i+1)+'/'+pad(cuotas),monto:c/100,moneda:mF},base));if(conv)S.movs[S.movs.length-1].orig=ofc(c/100/tasa);}
   }
-  save();V.mes=f.fecha.slice(0,7);if(V.fijoPago){const ff=S.fijos.find(z=>z.id===V.fijoPago);if(ff){ff.ult=f.fecha.slice(0,7);save()}V.fijoPago=null}if(V.vtoPago){const vv=S.vtos.find(z=>z.id===V.vtoPago);if(vv)vv.hecho=true;V.vtoPago=null;save()}V.toast=alertaPres(f.tipo,f.cat,f.fecha.slice(0,7),f.pago,moneda);V.sheet=null;V.f=null;V.err='';
+  save();V.mes=f.fecha.slice(0,7);if(V.fijoPago){const ff=S.fijos.find(z=>z.id===V.fijoPago);if(ff){ff.ult=f.fecha.slice(0,7);save()}V.fijoPago=null}if(V.vtoPago){const vv=S.vtos.find(z=>z.id===V.vtoPago);if(vv)vv.hecho=true;V.vtoPago=null;save()}V.toast=alertaPres(f.tipo,f.cat,f.fecha.slice(0,7),f.pago,mF);V.sheet=null;V.f=null;V.err='';
 }
 function guardarTar(){
   const c=V.c;
@@ -262,23 +262,23 @@ function vMov(){
   if(V.movHasta)ms=ms.filter(m=>m.fecha<=V.movHasta);
   ms.sort((x,y)=>y.fecha.localeCompare(x.fecha));
   const opts=(arr,sel,all)=>`<option value="${all}">${all}</option>`+arr.map(x=>{const value=typeof x==='object'?x.value:x,label=typeof x==='object'?x.label:x;return `<option value="${esc(value)}" ${sel===value?'selected':''}>${esc(label)}</option>`}).join('');
-  return hMes()+`<label>Buscar movimiento<input id="movQ" data-mov="movQ" value="${esc(V.movQ)}" placeholder="Descripción, categoría, tarjeta o importe"></label><div class="add" style="margin-top:8px"><select data-mov="movTipo">${opts(['Gasto','Ingreso'],V.movTipo,'Todos')}</select><select data-mov="movCat">${opts(S.categorias.concat(S.catIng).filter((x,i,a)=>a.indexOf(x)===i),V.movCat,'Todas')}</select></div><label>Moneda<select data-mov="movMon">${opts(monedasDisponibles(),V.movMon,'Todas')}</select></label><label>Medio de pago<select data-mov="movPago">${opts(S.tarjetas.map(t=>'tarjeta:'+t.id).concat(S.medios.map(m=>'medio:'+m)).map(p=>({value:p,label:pagoNombre(p)})),V.movPago,'Todos')}</select></label><div class="add"><label style="flex:1">Desde<input type="date" data-mov="movDesde" value="${esc(V.movDesde)}"></label><label style="flex:1">Hasta<input type="date" data-mov="movHasta" value="${esc(V.movHasta)}"></label></div><button class="btn sec" data-a="limpiarFiltros">Limpiar filtros</button><p class="mut" style="margin-top:10px">${ms.length} movimiento(s) · <button class="lnk" data-a="exportCSV">Exportar a Excel (CSV)</button></p>`+(ms.map(m=>`<button class="row mv" data-a="editMov" data-id="${m.id}"><span><b>${esc(m.desc)}</b><br><small class="mut">${esc(m.cat||'Ingreso')} · ${esc(pagoNombre(m.pago))} · ${fd(m.fecha)} · ${esc(m.moneda||'ARS')}</small></span><span class="num ${m.tipo==='Ingreso'||m.monto<0?'in':'out'}">${m.tipo==='Ingreso'||m.monto<0?'+':'−'}${fmt(Math.abs(m.monto),m.moneda||'ARS')}</span></button>`).join('')||'<p class="mut">No hay movimientos que coincidan con los filtros.</p>');
+  return hMes()+`<label>Buscar movimiento<input id="movQ" data-mov="movQ" value="${esc(V.movQ)}" placeholder="Descripción, categoría, tarjeta o importe"></label><div class="add" style="margin-top:8px"><select data-mov="movTipo">${opts(['Gasto','Ingreso'],V.movTipo,'Todos')}</select><select data-mov="movCat">${opts(S.categorias.concat(S.catIng).filter((x,i,a)=>a.indexOf(x)===i),V.movCat,'Todas')}</select></div><label>Moneda<select data-mov="movMon">${opts(monedasDisponibles(),V.movMon,'Todas')}</select></label><label>Medio de pago<select data-mov="movPago">${opts(S.tarjetas.map(t=>'tarjeta:'+t.id).concat(S.medios.map(m=>'medio:'+m)).map(p=>({value:p,label:pagoNombre(p)})),V.movPago,'Todos')}</select></label><div class="add"><label style="flex:1">Desde<input type="date" data-mov="movDesde" value="${esc(V.movDesde)}"></label><label style="flex:1">Hasta<input type="date" data-mov="movHasta" value="${esc(V.movHasta)}"></label></div><button class="btn sec" data-a="limpiarFiltros">Limpiar filtros</button><p class="mut" style="margin-top:10px">${ms.length} movimiento(s) · <button class="lnk" data-a="exportCSV">Exportar a Excel (CSV)</button></p>`+(ms.map(m=>`<button class="row mv" data-a="editMov" data-id="${m.id}"><span><b>${esc(m.desc)}</b><br><small class="mut">${esc(m.cat||'Ingreso')} · ${esc(pagoNombre(m.pago))} · ${fd(m.fecha)} · ${esc(m.moneda||'ARS')}${m.orig?' · '+fmt(m.orig.monto,m.orig.moneda)+' a '+String(m.orig.tasa).replace('.',','):''}</small></span><span class="num ${m.tipo==='Ingreso'||m.monto<0?'in':'out'}">${m.tipo==='Ingreso'||m.monto<0?'+':'−'}${fmt(Math.abs(m.monto),m.moneda||'ARS')}</span></button>`).join('')||'<p class="mut">No hay movimientos que coincidan con los filtros.</p>');
 }
 function ciclosTar(t,p){const b=j=>j>=0?addMonths(t.anterior,-j):addMonths(t.cierre,-(j+1));return{desde:addDays(b(p),1),hasta:b(p-1),venc:t.vencimiento?addMonths(t.vencimiento,-p):''}}
 function vTarDet(){
   const t=S.tarjetas.find(z=>z.id===V.tarDet.id);if(!t)return '';
   const p=V.tarDet.p||0,c=ciclosTar(t,p),h=hoy();
   const ms=S.movs.filter(m=>m.tipo==='Gasto'&&m.pago==='tarjeta:'+t.id&&m.fecha>=c.desde&&m.fecha<=c.hasta).sort((a,b)=>b.fecha.localeCompare(a.fecha));
-  const tot=sumM(ms),cats={};ms.forEach(m=>{const k=m.cat||'Sin categoría';cats[k]=(cats[k]||0)+m.monto});
+  const tot=sumA(ms),cats={};ms.filter(esARS).forEach(m=>{const k=m.cat||'Sin categoría';cats[k]=(cats[k]||0)+m.monto});
   const catH=Object.keys(cats).sort((a,b)=>cats[b]-cats[a]).map(k=>`<div class="row" style="padding:8px 0"><span>${esc(k)}</span><span class="num">${fmt(cats[k])}</span></div>`).join('');
   const et=p===0?'Ciclo actual':p===1?'Ciclo anterior':p>1?'Hace '+p+' ciclos':p===-1?'Próximo ciclo':'Dentro de '+(-p)+' ciclos';
   const est=h>c.hasta?'Cerrado':h<c.desde?'Todavía no empezó':'Abierto';
   return `<button class="lnk" data-a="tarVolver">‹ Tarjetas</button><h1>${esc(t.nombre)}</h1>
 <div class="tdet-n"><button class="ic" data-a="tarNav" data-d="1" aria-label="Ciclo anterior">‹</button><div><b>${et}</b> · ${est}<br><small class="mut">del ${fd(c.desde)} al ${fd(c.hasta)}</small></div><button class="ic" data-a="tarNav" data-d="-1" aria-label="Ciclo siguiente">›</button></div>
-<p class="big2 num">${fmt(tot)}</p><p class="mut">${ms.length} movimiento(s)${S.presTar[t.id]?` · ${Math.round(tot/S.presTar[t.id]*100)}% del presupuesto (${fmt(S.presTar[t.id])})`:''}${c.venc?' · Vence el '+fd(c.venc):''}</p>
+<p class="big2 num">${fmt(tot)}</p>${otrasMon(ms)}<p class="mut">${ms.length} movimiento(s)${S.presTar[t.id]?` · ${Math.round(tot/S.presTar[t.id]*100)}% del presupuesto (${fmt(S.presTar[t.id])})`:''}${c.venc?' · Vence el '+fd(c.venc):''}</p>
 ${detallePagoTar(t,c.hasta,h)}
 ${catH?`<h2>Por categoría</h2>${catH}`:''}
-<h2>Movimientos</h2>`+(ms.map(m=>`<button class="row mv" data-a="editMov" data-id="${m.id}"><span><b>${esc(m.desc)}</b><br><small class="mut">${esc(m.cat||'')} · ${fd(m.fecha)}</small></span><span class="num ${m.monto<0?'in':'out'}">${m.monto<0?'+':'−'}${fmt(Math.abs(m.monto),m.moneda||'ARS')}</span></button>`).join('')||'<p class="mut">No hay movimientos cargados en este ciclo.</p>');
+<h2>Movimientos</h2>`+(ms.map(m=>`<button class="row mv" data-a="editMov" data-id="${m.id}"><span><b>${esc(m.desc)}</b><br><small class="mut">${esc(m.cat||'')} · ${fd(m.fecha)}${m.orig?' · '+fmt(m.orig.monto,m.orig.moneda)+' a '+String(m.orig.tasa).replace('.',','):''}</small></span><span class="num ${m.monto<0?'in':'out'}">${m.monto<0?'+':'−'}${fmt(Math.abs(m.monto),m.moneda||'ARS')}</span></button>`).join('')||'<p class="mut">No hay movimientos cargados en este ciclo.</p>');
 }
 function vTar(){
   if(V.tarDet){const r=vTarDet();if(r)return r;V.tarDet=null}
@@ -288,10 +288,10 @@ function vTar(){
     const en=(a,b)=>S.movs.filter(m=>m.tipo==='Gasto'&&m.pago==='tarjeta:'+t.id&&m.fecha>=a&&m.fecha<=b);
     const r=en(desde,t.cierre),cerrado=h>t.cierre,nuevo=cerrado?en(addDays(t.cierre,1),h):[];
     return `<section class="tar tap" data-a="verTar" data-id="${t.id}"><div class="row" style="border:0;padding-bottom:0"><b>${esc(t.nombre)}</b><button class="lnk" data-a="edTar" data-id="${t.id}">Editar</button></div>
-<p>${cerrado?'Resumen cerrado el '+fd(t.cierre):'Resumen del '+fd(desde)+' al '+fd(t.cierre)}</p><p class="big2 num">${fmt(sumM(r))}</p><p class="mut">${r.length} movimiento(s)${S.presTar[t.id]?` · ${Math.round(sumM(r)/S.presTar[t.id]*100)}% del presupuesto (${fmt(S.presTar[t.id])})`:''}</p>
+<p>${cerrado?'Resumen cerrado el '+fd(t.cierre):'Resumen del '+fd(desde)+' al '+fd(t.cierre)}</p><p class="big2 num">${fmt(sumA(r))}</p>${otrasMon(r)}<p class="mut">${r.length} movimiento(s)${S.presTar[t.id]?` · ${Math.round(sumA(r)/S.presTar[t.id]*100)}% del presupuesto (${fmt(S.presTar[t.id])})`:''}</p>
 <p class="mut">${cerrado?'':'Cierra '+rel(dias(t.cierre,h))+'. '}${t.vencimiento?'Vence el '+fd(t.vencimiento)+' ('+rel(dias(t.vencimiento,h))+')':''}</p>
 ${estadoPagoTar(t,h,cerrado)}
-${cerrado?`<p class="mut">Consumos nuevos desde el ${fd(addDays(t.cierre,1))}: <span class="num">${fmt(sumM(nuevo))}</span></p>`:''}
+${cerrado?`<p class="mut">Consumos nuevos desde el ${fd(addDays(t.cierre,1))}: <span class="num">${fmt(sumA(nuevo))}</span></p>`:''}
 <button class="btn" data-a="verTar" data-id="${t.id}">Ver movimientos</button><button class="btn sec" data-a="ciclo" data-id="${t.id}">Pasar al próximo ciclo</button></section>`}).join('');
   return `<h1>Tarjetas</h1><p class="mut" style="margin-top:6px">Cada resumen va desde el día siguiente al cierre anterior hasta el cierre actual.</p>`+(lista||'<p style="margin-top:18px">Agregá tus tarjetas con sus fechas de cierre y vencimiento.</p>')+`<button class="btn" data-a="nuevaTar">Agregar tarjeta</button>${vtoList()}`;
 }
@@ -324,7 +324,7 @@ function guardarFijo(){
  if(i>-1)S.fijos[i]=o;else S.fijos.push(o);
  save();V.sheet=null;V.f=null;V.err='';
 }
-const resTarj=t=>sumM(S.movs.filter(m=>m.tipo==='Gasto'&&m.pago==='tarjeta:'+t.id&&m.fecha>=addDays(t.anterior,1)&&m.fecha<=t.cierre));
+const resTarj=t=>sumM(S.movs.filter(m=>esARS(m)&&m.tipo==='Gasto'&&m.pago==='tarjeta:'+t.id&&m.fecha>=addDays(t.anterior,1)&&m.fecha<=t.cierre));
 /* ===================== PAGOS DE TARJETAS + ALERTA DE ÚLTIMO MOMENTO ===================== */
 /* S.pagosTar = [{id,tid,cierre,venc,monto,estado:'pendiente'|'pagado',pagado,fecha,creado}]  (un registro por resumen)  */
 const pagoTarRec=(tid,cierre)=>(S.pagosTar||[]).find(p=>p.tid===tid&&p.cierre===cierre);
@@ -448,7 +448,8 @@ function sheet(){
     const CL=f.tipo==='Gasto'?S.categorias:S.catIng;if(CL.indexOf(f.cat)<0)f.cat=CL[0]||'';
     const cu=f.tipo==='Gasto'&&pago.indexOf('tarjeta:')===0;
     return `<div class="ov" data-a="cerrar"></div><div class="sh"><div class="seg"><button data-a="tipo" data-t="Gasto" ${f.tipo==='Gasto'?'aria-pressed="true"':''}>Gasto</button><button data-a="tipo" data-t="Ingreso" ${f.tipo==='Ingreso'?'aria-pressed="true"':''}>Ingreso</button></div>
-<label>Importe<input data-f="monto" inputmode="decimal" value="${esc(f.monto)}" placeholder="0"></label>${cu?'<p class="cell-help">También podés ingresar un importe negativo para registrar un reintegro o descuento que reduzca el total de esta tarjeta.</p>':''}<label>Moneda<select data-f="moneda">${monedasDisponibles().map(m=>`<option value="${m}" ${(f.moneda||'ARS')===m?'selected':''}>${m}</option>`).join('')}</select></label>
+<label>Importe<input data-f="monto" inputmode="decimal" value="${esc(f.monto)}" placeholder="0"></label>${cu?'<p class="cell-help">También podés ingresar un importe negativo para registrar un reintegro o descuento que reduzca el total de esta tarjeta.</p>':''}<label>Moneda<select data-f="moneda" data-r="1">${monedasDisponibles().map(m=>`<option value="${m}" ${(f.moneda||'ARS')===m?'selected':''}>${m}</option>`).join('')}</select></label>
+<label>Convertir a (opcional)<select data-f="convA" data-r="1"><option value="">No convertir</option>${monedasDisponibles().filter(m=>m!==(f.moneda||'ARS')).map(m=>`<option value="${m}" ${f.convA===m?'selected':''}>${m}</option>`).join('')}</select></label>${f.convA&&f.convA!==(f.moneda||'ARS')?`<label>Tipo de cambio (1 ${esc(f.moneda||'ARS')} = ? ${esc(f.convA)})<input data-f="tasa" inputmode="decimal" value="${esc(f.tasa||'')}" placeholder="Ej: 1,05"></label><p class="cell-help">Se guarda en ${esc(f.convA)} usando este tipo de cambio, y queda anotado el importe original.</p>`:''}
 <label>Descripción<input data-f="desc" value="${esc(f.desc)}" placeholder="Ej: Supermercado"></label>
 <label>Categoría<select data-f="cat">${CL.map(c=>`<option value="${esc(c)}" ${c===f.cat?'selected':''}>${esc(c)}</option>`).join('')}</select></label>
 <label>Medio de pago<select data-f="pago" data-r="1">${op.map(o=>`<option value="${esc(o[0])}" ${o[0]===pago?'selected':''}>${esc(o[1])}</option>`).join('')}</select></label>
@@ -486,7 +487,7 @@ function proy(n){
  const R=S.rend;if(!R||!R.fecha||!R.b)return[];
  const fl={},add=(f,v)=>{fl[f]=(fl[f]||0)+v};
  flujosTar().forEach(x=>add(x[0],-x[1]));
- S.movs.forEach(m=>{if(m.fecha<=R.fecha)return;if(m.tipo==='Ingreso')add(m.fecha,m.monto);else if(m.pago.indexOf('medio:')===0&&(R.med||[]).indexOf(m.pago.slice(6))>-1)add(m.fecha,-m.monto)});
+ S.movs.forEach(m=>{if(m.fecha<=R.fecha||!esARS(m))return;if(m.tipo==='Ingreso')add(m.fecha,m.monto);else if(m.pago.indexOf('medio:')===0&&(R.med||[]).indexOf(m.pago.slice(6))>-1)add(m.fecha,-m.monto)});
  (S.vtos||[]).forEach(v=>{if(!v.hecho&&v.monto>0&&v.fecha>R.fecha)add(v.fecha,-v.monto)});
  let saldo=R.saldo;const ultimoHabil={},out=[],feriados=new Set(R.feriados||[]);
  const calc=(b,f)=>{const s=Math.max(0,saldo),tna=tasaFecha(b,f);return(b.modo==='todo'?(b.monto>0?Math.min(s,b.monto):s):b.modo==='fijo'?b.monto:Math.max(0,s-b.monto))*tna/100/365};
@@ -552,7 +553,7 @@ function importarOct(){
 function flujosTodos(){
  const fl={},add=(f,v)=>{fl[f]=(fl[f]||0)+v},R=S.rend;
  flujosTar().forEach(x=>add(x[0],-x[1]));
- S.movs.forEach(m=>{if(m.tipo==='Ingreso')add(m.fecha,m.monto);else if(m.pago.indexOf('medio:')===0&&(R.med||[]).indexOf(m.pago.slice(6))>-1)add(m.fecha,-m.monto)});
+ S.movs.forEach(m=>{if(!esARS(m))return;if(m.tipo==='Ingreso')add(m.fecha,m.monto);else if(m.pago.indexOf('medio:')===0&&(R.med||[]).indexOf(m.pago.slice(6))>-1)add(m.fecha,-m.monto)});
  (S.vtos||[]).forEach(v=>{if(!v.hecho&&v.monto>0)add(v.fecha,-v.monto)});
  return fl;
 }
@@ -690,7 +691,7 @@ function interpretar(o){
  while(tk.length&&con.has(nz(tk[0])))tk.shift();while(tk.length&&con.has(nz(tk[tk.length-1])))tk.pop();
  const desc=tk.map(w=>{const q=nz(w).match(/^zfrac([a-j])$/);return q?fr[q[1].charCodeAt(0)-97]:w.charAt(0).toUpperCase()+w.slice(1).toLowerCase()}).join(' ');
  if(!desc)return{ok:false,preg:'¿Qué concepto querés registrar?'};
- if(pago.indexOf('tarjeta:')===0&&moneda!=='ARS')return{ok:false,preg:'Por ahora las compras con tarjeta se registran en ARS. Para moneda extranjera, indicá un medio de pago que no sea tarjeta.'};
+ 
  return{ok:true,op:{tipo:tipo,monto:monto,desc:desc,cat:cat,pago:pago,fecha:fecha,cuotas:cuotas,moneda:moneda}};
 }
 const resumenOp=op=>op.tipo+' '+fmt(op.monto,op.moneda||'ARS')+(op.cuotas>1?' en '+op.cuotas+' cuotas':'')+'\n'+op.desc+' · '+(op.cat||'Sin categoría')+' · '+pagoNombre(op.pago)+' · '+fd(op.fecha);
@@ -1172,7 +1173,7 @@ function act(a,d){
     tipo:()=>{V.f.tipo=d.t},
     guardarMov:guardarMov,
     del:()=>{V.sheet='del';V.id=d.id},
-    editMov:()=>{const m=S.movs.find(z=>z.id===d.id);if(!m)return;V.f={tipo:m.tipo,monto:String(m.monto),desc:m.desc,cat:m.cat||'',pago:m.pago,fecha:m.fecha,cuotas:'1',moneda:m.moneda||'ARS',editId:m.id};V.sheet='mov';V.err=''},
+    editMov:()=>{const m=S.movs.find(z=>z.id===d.id);if(!m)return;V.f={tipo:m.tipo,monto:String(m.orig?m.orig.monto:m.monto),desc:m.desc,cat:m.cat||'',pago:m.pago,fecha:m.fecha,cuotas:'1',moneda:m.orig?m.orig.moneda:(m.moneda||'ARS'),convA:m.orig?m.moneda:'',tasa:m.orig?String(m.orig.tasa):'',editId:m.id};V.sheet='mov';V.err=''},
     limpiarFiltros:()=>limpiarFiltrosMov(),
     exportCSV:()=>exportarCSV(),
     borrar:()=>{tomb([d.id]);S.movs=S.movs.filter(m=>m.id!==d.id);save();V.sheet=null},
